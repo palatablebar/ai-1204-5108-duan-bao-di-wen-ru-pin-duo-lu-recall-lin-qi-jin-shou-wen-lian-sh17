@@ -34,6 +34,17 @@
     "max_weight_clip": 4.0,
     "self_normalize": true
   },
+  "freshness_adjudication": {
+    "enabled": true,
+    "near_expiry_band_hours": 24.0,
+    "max_forward_slots": 2,
+    "thin_tail_stock_units": 5,
+    "deep_stock_units": 20,
+    "high_demand_ctr": 0.2,
+    "high_demand_clicks": 30,
+    "enforce_depth_guard": true,
+    "revalidate_redline": true
+  },
   "rule_priority": [
     "CHAIN_THERMAL_BREACH",
     "LOT_RECALL_HOLD",

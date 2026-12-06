@@ -29,7 +29,7 @@ ROUTE_DIRECTORY: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/coldchain/policy", "summary": "Update cold-chain policy with optimistic lock"},
     {"method": "POST", "path": "/api/recall/bm25", "summary": "Invoke M1 dairy SKU BM25 recall"},
     {"method": "POST", "path": "/api/recall/flavor-graph", "summary": "Invoke M2 flavor/culture graph recall"},
-    {"method": "POST", "path": "/api/recall/pipeline", "summary": "Run full M1-M7 chilled dairy recall pipeline"},
+    {"method": "POST", "path": "/api/recall/pipeline", "summary": "Run full M1-M8 chilled dairy recall pipeline with freshness/depth adjudication"},
     {"method": "GET", "path": "/api/audit/runs", "summary": "List recent M7 persisted restock audit trails"},
 ]
 

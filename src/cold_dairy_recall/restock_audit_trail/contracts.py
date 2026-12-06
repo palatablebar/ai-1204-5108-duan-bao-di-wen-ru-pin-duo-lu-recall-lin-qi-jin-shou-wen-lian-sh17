@@ -7,13 +7,14 @@ from typing import Any
 
 from cold_dairy_recall.dairy_rrf_calibrator.contracts import RrfFusionResult
 from cold_dairy_recall.expiry_chain_filter.contracts import ExpiryFilterResult
+from cold_dairy_recall.freshness_adjudicator.contracts import FreshnessAdjudicationResult
 from cold_dairy_recall.shelf_pos_debiaser.contracts import ShelfDebiasResult
 from cold_dairy_recall.truck_temp_monitor.contracts import ColdChainStateSnapshot
 
 
 @dataclass(frozen=True)
 class RestockAuditRequest:
-    """Inputs assembled across M3, M4, M5, and M6 for audit verification and WAL persistence."""
+    """Inputs assembled across M3, M4, M5, M6, and M8 for audit verification and WAL persistence."""
 
     run_id: str
     store_id: str
@@ -24,6 +25,10 @@ class RestockAuditRequest:
     filter_result: ExpiryFilterResult
     debias_result: ShelfDebiasResult
     export_path: str | None = None
+    #: Optional M8 final adjudicated positions.  When present the ledger approved
+    #: list and conservation partitions describe the delivered final ranks;
+    #: otherwise M5 recommended/truncated partitions are used (legacy path).
+    adjudication_result: FreshnessAdjudicationResult | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,7 @@ class AuditConservationReport:
     disjoint_partitions_ok: bool
     count_conservation_ok: bool
     lineage_consistent_ok: bool
+    rank_consistency_ok: bool
     conservation_ok: bool
     anomalies: tuple[str, ...]
 
@@ -51,6 +57,7 @@ class AuditConservationReport:
             "disjoint_partitions_ok": self.disjoint_partitions_ok,
             "count_conservation_ok": self.count_conservation_ok,
             "lineage_consistent_ok": self.lineage_consistent_ok,
+            "rank_consistency_ok": self.rank_consistency_ok,
             "conservation_ok": self.conservation_ok,
             "anomalies": list(self.anomalies),
         }
@@ -74,6 +81,10 @@ class RestockAuditRecord:
     truncated_overflow: tuple[dict[str, Any], ...]
     export_file: str | None
     created_at: str
+    #: Which ranking produced ``approved_restock_list`` (M8 adjudication or legacy M5).
+    final_ranking_source: str = "shelf_pos_debiaser"
+    #: M5 baseline positions captured alongside the M8 final positions for traceability.
+    baseline_restock_list: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -86,7 +97,9 @@ class RestockAuditRecord:
             "degraded": self.degraded,
             "degraded_reason": self.degraded_reason,
             "conservation": self.conservation.to_dict(),
+            "final_ranking_source": self.final_ranking_source,
             "approved_restock_list": list(self.approved_restock_list),
+            "baseline_restock_list": list(self.baseline_restock_list),
             "rejected_lot_records": list(self.rejected_lot_records),
             "truncated_overflow": list(self.truncated_overflow),
             "export_file": self.export_file,

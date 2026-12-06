@@ -5,8 +5,8 @@
 - **领域方向**：`AI/ML - 搜索与推荐`
 - **项目形态**：纯后端（CLI + 标准库 HTTP 诊断服务，零第三方依赖）
 - **规模档位**：精简（7 个物理独立领域子包）
-- **核心业务流**：便利店低温乳品补货检索与保质期红线冷链状态 → 位置纠偏多路可补乳品单与临期停售剔除记录
-- **跨模块状态传播**：`truck_temp_monitor`（SQLite WAL 乐观锁提交冷车超温与保质期红线版本及规范化 `policy_digest`）→ `expiry_chain_filter`（读取最新断链车次与红线小时数执行硬拦截）与 `dairy_rrf_calibrator`（按 `policy_digest` 自动失效旧融合候选池缓存）→ `shelf_pos_debiaser` & `restock_audit_trail`（透传版本血缘并持久化纠偏清单与剔除台账）。
+- **核心业务流**：便利店低温乳品补货检索与保质期红线冷链状态 → 位置纠偏多路可补乳品单 → M8 鲜度/库存深度终排裁定（临期有限前移、尾量深度护栏、红线更新重算）→ 临期停售剔除记录与台账位次一致落盘
+- **跨模块状态传播**：`truck_temp_monitor`（SQLite WAL 乐观锁提交冷车超温与保质期红线版本及规范化 `policy_digest`）→ `expiry_chain_filter`（读取最新断链车次与红线小时数执行硬拦截）与 `dairy_rrf_calibrator`（按 `policy_digest` 自动失效旧融合候选池缓存）→ `shelf_pos_debiaser`（透传版本血缘并输出纠偏基线位次）→ `freshness_adjudicator`（按同一 `policy_digest` 失效旧终排缓存并按新红线重算交付位次）& `restock_audit_trail`（透传版本血缘，台账落 M8 终排位次、纠偏清单与剔除台账）。
 - **业务对象与输出**：对象：便利店低温乳品补货检索与保质期红线冷链状态；结果：位置纠偏多路可补乳品单与临期停售剔除记录
 - **运行与存储基线**：零第三方运行时依赖；持久化采用本地 SQLite WAL 事务与原子 JSON 快照写入，支持只读目录挂载下自动回退临时运行目录。
 
@@ -23,6 +23,7 @@
 | `shelf_pos_debiaser` | 便利店风幕冷柜层级与陈列位曝光偏置截断 IPS / 自归一 SNIPS 逆倾向加权纠偏 | 模块门面 `service.py` | `src/cold_dairy_recall/shelf_pos_debiaser/contracts.py` `src/cold_dairy_recall/shelf_pos_debiaser/ips_reweighter.py` `src/cold_dairy_recall/shelf_pos_debiaser/service.py` | `tests/test_shelf_pos_debiaser.py` |
 | `truck_temp_monitor` | SQLite WAL 冷链车温告警、临期禁售策略乐观锁版本控制与键序无关规范化摘要计算 | 模块门面 `service.py` | `src/cold_dairy_recall/truck_temp_monitor/contracts.py` `src/cold_dairy_recall/truck_temp_monitor/thermal_guard.py` `src/cold_dairy_recall/truck_temp_monitor/service.py` | `tests/test_truck_temp_monitor.py` |
 | `restock_audit_trail` | 补货清单与临期剔除审计台账 SQLite WAL 持久化、原子 JSON 导出及候选守恒与版本血缘核验 | 模块门面 `service.py` | `src/cold_dairy_recall/restock_audit_trail/contracts.py` `src/cold_dairy_recall/restock_audit_trail/ledger_writer.py` `src/cold_dairy_recall/restock_audit_trail/service.py` | `tests/test_restock_audit_trail.py` |
+| `freshness_adjudicator` (M8) | M5 位次之上的临期/新鲜批按红线剩余时长裕度有界前移、新鲜批基线优势保护、库存深度尾量硬护栏，以及红线更新后 digest 驱动的旧终排作废重算与新跨线剔除 | 模块门面 `service.py` | `src/cold_dairy_recall/freshness_adjudicator/contracts.py` `src/cold_dairy_recall/freshness_adjudicator/adjudication_engine.py` `src/cold_dairy_recall/freshness_adjudicator/service.py` | `tests/test_freshness_adjudicator_local.py` |
 
 ### 模块调用关系
 
@@ -33,7 +34,8 @@
 - `M4 expiry_chain_filter` → `truck_temp_monitor.contracts`, `truck_temp_monitor.service`, `core.dairy_wal_store`
 - `M3 dairy_rrf_calibrator` → `sku_bm25_retriever.contracts`, `flavor_graph_recall.contracts`, `truck_temp_monitor.contracts`
 - `M5 shelf_pos_debiaser` → `dairy_rrf_calibrator.contracts`, `expiry_chain_filter.contracts`
-- `M7 restock_audit_trail` → `core.dairy_wal_store`, `dairy_rrf_calibrator.contracts`, `expiry_chain_filter.contracts`, `shelf_pos_debiaser.contracts`, `truck_temp_monitor.contracts`
+- `M8 freshness_adjudicator` → `shelf_pos_debiaser.contracts`, `expiry_chain_filter.contracts`, `core.dairy_wal_store`
+- `M7 restock_audit_trail` → `core.dairy_wal_store`, `dairy_rrf_calibrator.contracts`, `expiry_chain_filter.contracts`, `shelf_pos_debiaser.contracts`, `freshness_adjudicator.contracts`, `truck_temp_monitor.contracts`
 
 所有跨模块访问均通过各子包公开 `contracts.py`、`service.py` 或 `__init__.py` 门面衔接，无循环依赖，无私有实现穿透。
 
@@ -52,6 +54,9 @@
 | 空集与零正样本安全评测 | M3 | 异构召回通道分数量纲不可比，采用纯秩次驱动的 RRF 与分位数秩融合，保证任意正单调缩放和平移下的严格排序与分值不变性 | `src/cold_dairy_recall/dairy_rrf_calibrator/rrf_blender.py:24` | `tests/test_dairy_rrf_calibrator.py::TestDairyRrfCalibrator::test_strict_scale_and_shift_invariance_vs_naive_linear_sum` |
 | 多路异构分数融合与位置纠偏 | M3 | 面对单路为空、全部召回为空或全部候选分值非有限数场景时安全返回 `degraded=True` 与明确退化原因码，不抛出除零或空序列异常 | `src/cold_dairy_recall/dairy_rrf_calibrator/rrf_blender.py:55` | `tests/test_dairy_rrf_calibrator.py::TestDairyRrfCalibrator::test_all_channels_empty_returns_degraded_without_error` `tests/test_dairy_rrf_calibrator.py::TestDairyRrfCalibrator::test_partial_channel_empty_preserves_surviving_channel` `tests/test_dairy_rrf_calibrator.py::TestDairyRrfCalibrator::test_all_non_finite_scores_return_degraded_safely` |
 | 版本与参数变更缓存自动失效 | M6 / M3 | 以键序无关的规范化 JSON SHA-256 生成 `policy_digest`，当 M6 提交断链车次或红线调整后自动触发 M3 融合候选池缓存清空，杜绝陈旧召回 | `src/cold_dairy_recall/truck_temp_monitor/thermal_guard.py:55` `src/cold_dairy_recall/dairy_rrf_calibrator/service.py:49` | `tests/test_truck_temp_monitor.py::TestTruckTempMonitor::test_canonical_digest_is_order_independent_and_sensitive_to_changes` `tests/test_dairy_rrf_calibrator.py::TestDairyRrfCalibrator::test_policy_digest_change_invalidates_cached_fused_pool` |
+| 临期批有限前移与新鲜批基本优势 | M8 | 红线裕度 `headroom=remaining-redline` 映射 `proximity∈[0,1]`，前移预算 `floor(proximity*max_forward_slots)` 为整数且硬封顶；排序元组 `(base_rank-budget, -budget, base_rank, sku, lot)` 保证任一批次鲜度键序前移不超过预算，新鲜批预算为 0 凭基线位次占位 | `src/cold_dairy_recall/freshness_adjudicator/adjudication_engine.py:124` `src/cold_dairy_recall/freshness_adjudicator/adjudication_engine.py:150` | `tests/test_freshness_adjudicator_local.py::TestFreshnessAdjudicationRules::test_near_redline_lot_moves_forward_by_at_most_the_granted_budget` `tests/test_freshness_adjudicator_local.py::TestFreshnessAdjudicationRules::test_freshness_proximity_is_monotonic_to_redline` |
+| 极薄尾量批深度护栏 | M8 | 对 `THIN_TAIL(stock<=thin)` 与 `DEEP_STOCK 且高需求(CTR/点击阈值)` 对施加硬先后约束，以带键优先级的确定性拓扑线性化保证每个护栏对 `deep_high < thin`，被压制批带 `depth_guard_applied`  trace；护栏可配置关闭以保留基线对照 | `src/cold_dairy_recall/freshness_adjudicator/adjudication_engine.py:195` | `tests/test_freshness_adjudicator_local.py::TestFreshnessAdjudicationRules::test_thin_tail_high_conversion_lot_cannot_beat_deep_high_demand` `tests/test_freshness_adjudicator_local.py::TestFreshnessAdjudicationRules::test_depth_guard_can_be_disabled_and_then_key_order_stands` |
+| 红线更新旧终排作废与台账位次一致 | M8 / M7 | M8 终排缓存以完整输入指纹为键并在 `policy_digest` 漂移时清空计数；重算时 M8 再校验当前红线，新跨线批入 `crossed_out_items` 且不进交付单；M7 守恒核验改用 M8 分区并新增 `rank_consistency_ok`（连续 1..K、槽位与 `final_rank` 一致）与 M8 版本血缘 | `src/cold_dairy_recall/freshness_adjudicator/service.py:49` `src/cold_dairy_recall/restock_audit_trail/ledger_writer.py:17` | `tests/test_freshness_adjudicator_local.py::TestFreshnessAdjudicationPipelineIntegration::test_redline_update_voids_old_ranking_and_new_cross_line_lot_excluded` `tests/test_freshness_adjudicator_local.py::TestFreshnessAdjudicationPipelineIntegration::test_pipeline_delivers_adjudicated_positions_and_ledger_matches` |
 
 ## 4. 核心不变式与一致性约束
 

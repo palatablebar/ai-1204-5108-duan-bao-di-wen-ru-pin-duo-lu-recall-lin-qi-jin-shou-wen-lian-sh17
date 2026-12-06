@@ -12,7 +12,8 @@
 - **M4 `expiry_chain_filter`**：保质期红线半开区间 `[produced_at, hard_cutoff_at)` 校验，与冷车断链、召回锁定、封装破损的多规则固定优先级硬拦截。
 - **M5 `shelf_pos_debiaser`**：便利店风幕冷柜首屏/黄金视线层位置偏置逆倾向加权（IPS / SNIPS）纠偏，避免底层高新鲜度短保单品被头部曝光淹没。
 - **M6 `truck_temp_monitor`**：基于 SQLite WAL 的冷链配送车温告警、临期禁售版本乐观锁更新，以及键顺序无关的规范化策略摘要（`policy_digest`）生成。
-- **M7 `restock_audit_trail`**：补货推荐清单与临期剔除记录的 SQLite WAL 台账落盘、原子 JSON 导出（临时文件 + `fsync` + `os.replace`）及候选守恒核验。
+- **M7 `restock_audit_trail`**：补货推荐清单与临期剔除记录的 SQLite WAL 台账落盘、原子 JSON 导出（临时文件 + `fsync` + `os.replace`）及候选守恒核验；台账 `approved_restock_list` 即 M8 终排位次。
+- **M8 `freshness_adjudicator`**：补货终排的鲜度-库存深度裁定层，位于 M5 之后、M7 之前。在 M5 位次之上按「距品类红线的剩余时长裕度」对临期批给予**有上限的有限前移**（越贴红线前移预算越大，新鲜批凭基线位次与前移上限保留基本优势），并按库存深度执行硬护栏——库存极薄的尾量批不得仅凭曝光/转化压过足量高需品；红线规则更新导致 `policy_digest` 变化时旧终排缓存作废并按新红线重算，新跨线批次在 M4/M8 双重校验下不得进入补货单，M7 台账直接落 M8 交付位次并核验位次连续一致。
 
 ## 目录结构
 
@@ -33,6 +34,7 @@
 │       ├── dairy_rrf_calibrator/
 │       ├── expiry_chain_filter/
 │       ├── shelf_pos_debiaser/
+│       ├── freshness_adjudicator/
 │       ├── truck_temp_monitor/
 │       ├── restock_audit_trail/
 │       ├── cli.py
@@ -87,7 +89,7 @@ PYTHONPATH=src python3 -m cold_dairy_recall.server --host 127.0.0.1 --port 8000
 - `POST /api/coldchain/breach`：提交冷车超温告警并乐观锁升级策略版本
 - `POST /api/recall/bm25`：调用 M1 文本召回
 - `POST /api/recall/flavor-graph`：调用 M2 菌种口味协同图召回
-- `POST /api/recall/pipeline`：执行 M1→M2→M3→M4→M5→M7 全链路补货召回与审计留痕
+- `POST /api/recall/pipeline`：执行 M1→M2→M3→M4→M5→M8→M7 全链路补货召回、鲜度/库存深度终排裁定与审计留痕；响应中 `freshness_adjudication.recommended_items`（与顶层 `restock_positions`、`audit_record.approved_restock_list` 同序同位）即现补货入口交付的补货位次
 - `GET /api/audit/runs`：查询最近补货审计台账记录
 
 ## 容器部署

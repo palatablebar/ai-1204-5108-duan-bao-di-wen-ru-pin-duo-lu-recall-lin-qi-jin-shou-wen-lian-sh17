@@ -22,6 +22,11 @@ from cold_dairy_recall.expiry_chain_filter import (
     ExpiryChainFilterService,
     ExpiryFilterRequest,
 )
+from cold_dairy_recall.freshness_adjudicator import (
+    FreshnessAdjudicationConfig,
+    FreshnessAdjudicationRequest,
+    FreshnessAdjudicatorService,
+)
 from cold_dairy_recall.flavor_graph_recall import (
     FlavorEdge,
     FlavorGraphConfig,
@@ -56,7 +61,7 @@ def _default_project_root() -> Path:
 
 
 class DairyRecallOrchestrator:
-    """Coordinates M1..M7 modules with version and policy-digest propagation."""
+    """Coordinates M1..M8 modules with version and policy-digest propagation."""
 
     def __init__(
         self,
@@ -76,6 +81,7 @@ class DairyRecallOrchestrator:
         graph_cfg = self.policy_cfg.get("flavor_graph", {})
         rrf_cfg = self.policy_cfg.get("rrf", {})
         debias_cfg = self.policy_cfg.get("shelf_debias", {})
+        adjud_cfg = self.policy_cfg.get("freshness_adjudication", {})
 
         self.bm25_service = SkuBm25RetrieverService(
             Bm25Config(
@@ -112,6 +118,19 @@ class DairyRecallOrchestrator:
                 self_normalize=bool(debias_cfg.get("self_normalize", True)),
             )
         )
+        self.adjudicator_service = FreshnessAdjudicatorService(
+            FreshnessAdjudicationConfig(
+                enabled=bool(adjud_cfg.get("enabled", True)),
+                near_expiry_band_hours=float(adjud_cfg.get("near_expiry_band_hours", 24.0)),
+                max_forward_slots=int(adjud_cfg.get("max_forward_slots", 2)),
+                thin_tail_stock_units=int(adjud_cfg.get("thin_tail_stock_units", 5)),
+                deep_stock_units=int(adjud_cfg.get("deep_stock_units", 20)),
+                high_demand_ctr=float(adjud_cfg.get("high_demand_ctr", 0.20)),
+                high_demand_clicks=int(adjud_cfg.get("high_demand_clicks", 30)),
+                enforce_depth_guard=bool(adjud_cfg.get("enforce_depth_guard", True)),
+                revalidate_redline=bool(adjud_cfg.get("revalidate_redline", True)),
+            )
+        )
         self.audit_service = RestockAuditTrailService(
             store=self.store,
             default_export_dir=export_dir,
@@ -128,7 +147,7 @@ class DairyRecallOrchestrator:
         export_path: str | None = None,
         ingest_telemetry: bool = True,
     ) -> dict[str, Any]:
-        """Run full M6 -> M1/M2 -> M3 -> M4 -> M5 -> M7 pipeline and return JSON dict."""
+        """Run full M6 -> M1/M2 -> M3 -> M4 -> M5 -> M8 -> M7 pipeline and return JSON dict."""
         telemetry_assessments: list[dict[str, Any]] = []
         if ingest_telemetry:
             raw_events = batch_payload.get("truck_telemetry", [])
@@ -203,6 +222,22 @@ class DairyRecallOrchestrator:
                 top_k=top_k,
             )
         )
+        # M8: freshness-vs-redline proximity + inventory-depth adjudication of the
+        # M5 global order.  The delivered replenishment positions are the M8 ranks;
+        # M5 output remains available as the pre-adjudication baseline.
+        adjudication_res = self.adjudicator_service.adjudicate(
+            FreshnessAdjudicationRequest(
+                debiased_items=tuple(debias_res.recommended_items)
+                + tuple(debias_res.truncated_items),
+                surviving_lots=filter_res.surviving_lots,
+                exposure_by_sku=exposure_by_sku,
+                policy_version=state.version,
+                policy_digest=state.policy_digest,
+                top_k=top_k,
+                evaluation_time=eval_time,
+                config=self.adjudicator_service.default_config,
+            )
+        )
 
         run_id = f"RUN-{batch_id}-{uuid.uuid4().hex[:8].upper()}"
         audit_record = self.audit_service.record_audit(
@@ -216,6 +251,7 @@ class DairyRecallOrchestrator:
                 filter_result=filter_res,
                 debias_result=debias_res,
                 export_path=export_path,
+                adjudication_result=adjudication_res,
             ),
             strict_conservation=True,
         )
@@ -231,6 +267,9 @@ class DairyRecallOrchestrator:
             "rrf_fusion": fusion_res.to_dict(),
             "expiry_chain_filter": filter_res.to_dict(),
             "shelf_debias": debias_res.to_dict(),
+            "freshness_adjudication": adjudication_res.to_dict(),
+            "freshness_adjudicator": adjudication_res.to_dict(),
+            "restock_positions": [item.to_dict() for item in adjudication_res.recommended_items],
             "audit_record": audit_record.to_dict(),
         }
 

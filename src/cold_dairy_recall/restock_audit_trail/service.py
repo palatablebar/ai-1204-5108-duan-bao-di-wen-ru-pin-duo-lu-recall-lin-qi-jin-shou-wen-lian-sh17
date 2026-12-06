@@ -49,6 +49,21 @@ class RestockAuditTrailService:
         elif self.default_export_dir is not None:
             export_target = self.default_export_dir / f"{request.run_id}.json"
 
+        adjudication = request.adjudication_result
+        if adjudication is not None:
+            # 台账与位次一致：台账 approved 清单直接落 M8 交付位次（含 final_rank）。
+            approved_payload = tuple(item.to_dict() for item in adjudication.recommended_items)
+            baseline_payload = tuple(
+                item.to_dict() for item in request.debias_result.recommended_items
+            )
+            ranking_source = "freshness_adjudicator"
+        else:
+            approved_payload = tuple(
+                item.to_dict() for item in request.debias_result.recommended_items
+            )
+            baseline_payload = ()
+            ranking_source = "shelf_pos_debiaser"
+
         record = RestockAuditRecord(
             run_id=request.run_id,
             store_id=request.store_id,
@@ -59,17 +74,22 @@ class RestockAuditTrailService:
             degraded=request.fusion_result.degraded,
             degraded_reason=request.fusion_result.degraded_reason,
             conservation=conservation,
-            approved_restock_list=tuple(
-                item.to_dict() for item in request.debias_result.recommended_items
-            ),
+            approved_restock_list=approved_payload,
             rejected_lot_records=tuple(
                 item.to_dict() for item in request.filter_result.blocked_lots
             ),
             truncated_overflow=tuple(
-                item.to_dict() for item in request.debias_result.truncated_items
+                item.to_dict()
+                for item in (
+                    adjudication.truncated_items
+                    if adjudication is not None
+                    else request.debias_result.truncated_items
+                )
             ),
             export_file=str(export_target) if export_target is not None else None,
             created_at=_utc_now_iso(),
+            final_ranking_source=ranking_source,
+            baseline_restock_list=baseline_payload,
         )
 
         persist_audit_to_wal(self.store, record)
